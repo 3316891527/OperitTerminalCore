@@ -5,6 +5,10 @@ import android.util.Log
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.io.FileNotFoundException
+import java.io.InputStream
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -89,7 +93,35 @@ class LocalFileSystemProvider(
     }
     
     // ==================== 文件读取操作 ====================
+
+    @JvmSynthetic
+    override fun openBinaryInput(path: String, rootPath: String?): Pair<InputStream, Long> {
+        val file = File(mapPath(path)).canonicalFile
+        if (rootPath != null && !file.toPath().startsWith(File(mapPath(rootPath)).canonicalFile.toPath())) {
+            throw SecurityException("File is outside the workspace root")
+        }
+        if (!file.isFile) throw FileNotFoundException("Not a regular file: $path")
+        val input = file.inputStream()
+        try {
+            return input to input.channel.size()
+        } catch (failure: Exception) {
+            input.close()
+            throw failure
+        }
+    }
+
+    @JvmSynthetic
+    override fun writeBinaryFrom(path: String, input: InputStream) {
+        File(mapPath(path)).outputStream().use { output -> input.copyTo(output) }
+    }
     
+    @JvmSynthetic
+    override fun renameBinaryFile(source: String, destination: String) {
+        val from = File(mapPath(source)).toPath()
+        val to = File(mapPath(destination)).toPath()
+        Files.move(from, to, StandardCopyOption.ATOMIC_MOVE)
+    }
+
     override suspend fun readFile(path: String): String? = withContext(Dispatchers.IO) {
         try {
             val mappedPath = mapPath(path)

@@ -2,6 +2,7 @@ package com.ai.assistance.operit.terminal.provider.filesystem
 
 import android.os.Process
 import java.io.File
+import java.io.InputStream
 
 /**
  * PRoot 挂载点定义
@@ -230,6 +231,18 @@ interface FileSystemProvider {
     suspend fun readFileSample(path: String, sampleSize: Int = 512): ByteArray?
 
     suspend fun readFileBytes(path: String): ByteArray?
+
+    /** 宿主在 IO 线程打开普通文件。调用端在消费完毕后关闭返回的流。 */
+    @JvmSynthetic
+    fun openBinaryInput(path: String, rootPath: String? = null): Pair<InputStream, Long>
+
+    /** 宿主在 IO 线程写入文件，传入的流由调用端管理。 */
+    @JvmSynthetic
+    fun writeBinaryFrom(path: String, input: InputStream)
+
+    /** 宿主发布同目录下已写完的临时文件。 */
+    @JvmSynthetic
+    fun renameBinaryFile(source: String, destination: String)
 
     // ==================== 文件写入操作 ====================
 

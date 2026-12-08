@@ -10,6 +10,8 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
+import java.io.FileNotFoundException
+import java.io.FilterInputStream
 import java.io.InputStream
 import java.util.Vector
 
@@ -113,6 +115,86 @@ class SSHFileSystemProvider(
     }
     
     // ==================== 文件读取操作 ====================
+
+    @JvmSynthetic
+    override fun openBinaryInput(path: String, rootPath: String?): Pair<InputStream, Long> {
+        val channel = sshSession.openChannel("sftp") as ChannelSftp
+        var handedOff = false
+        try {
+            // 响应交付期间由输入流独占此通道，流关闭时释放通道。
+            channel.setBulkRequests(4)
+            channel.connect(10_000)
+            val actual = channel.realpath(streamPath(channel, path))
+            if (rootPath != null) {
+                val root = channel.realpath(streamPath(channel, rootPath)).trimEnd('/')
+                if (actual != root && !actual.startsWith("$root/")) {
+                    throw SecurityException("File is outside the workspace root")
+                }
+            }
+            val literal = literalSftpPath(actual)
+            val attributes = channel.stat(literal)
+            if (!attributes.isReg) throw FileNotFoundException("Not a regular file: $path")
+            val stream = channel.get(literal)
+            val owned = object : FilterInputStream(stream) {
+                private var closed = false
+
+                override fun close() {
+                    if (closed) return
+                    closed = true
+                    try {
+                        super.close()
+                    } finally {
+                        channel.disconnect()
+                    }
+                }
+            }
+            return (owned to attributes.size).also { handedOff = true }
+        } catch (failure: SftpException) {
+            if (failure.id == ChannelSftp.SSH_FX_NO_SUCH_FILE) {
+                throw FileNotFoundException(path).also { it.initCause(failure) }
+            }
+            throw failure
+        } finally {
+            if (!handedOff) channel.disconnect()
+        }
+    }
+
+    @JvmSynthetic
+    override fun writeBinaryFrom(path: String, input: InputStream) {
+        val channel = sshSession.openChannel("sftp") as ChannelSftp
+        try {
+            channel.connect(10_000)
+            channel.put(literalSftpPath(streamPath(channel, path)), ChannelSftp.OVERWRITE).use { output ->
+                input.copyTo(output)
+            }
+        } finally {
+            channel.disconnect()
+        }
+    }
+
+    @JvmSynthetic
+    override fun renameBinaryFile(source: String, destination: String) {
+        val channel = sshSession.openChannel("sftp") as ChannelSftp
+        try {
+            channel.connect(10_000)
+            channel.rename(literalSftpPath(streamPath(channel, source)), literalSftpPath(streamPath(channel, destination)))
+        } finally {
+            channel.disconnect()
+        }
+    }
+
+    private fun streamPath(channel: ChannelSftp, path: String): String = when {
+        path == "~" -> channel.home
+        path.startsWith("~/") -> "${channel.home}/${path.substring(2)}"
+        else -> path
+    }
+
+    private fun literalSftpPath(path: String): String = buildString {
+        for (char in path) {
+            if (char == '\\' || char == '*' || char == '?') append('\\')
+            append(char)
+        }
+    }
     
     override suspend fun readFile(path: String): String? = withContext(Dispatchers.IO) {
         try {
