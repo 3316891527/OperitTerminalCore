@@ -16,6 +16,7 @@ import com.ai.assistance.operit.terminal.view.domain.shell.ShellPromptStream
  */
 private data class SessionProcessingState(
     var justHandledCarriageReturn: Boolean = false,
+    var skipLineFeedAfterMarker: Boolean = false,
     val promptStream: ShellPromptStream = ShellPromptStream()
 )
 
@@ -131,6 +132,13 @@ class OutputProcessor(
 
         // 从缓冲区中提取并处理行
         while (session.rawBuffer.isNotEmpty()) {
+            if (state.skipLineFeedAfterMarker) {
+                state.skipLineFeedAfterMarker = false
+                if (session.rawBuffer.first() == '\n') {
+                    session.rawBuffer.deleteCharAt(0)
+                    continue
+                }
+            }
             val bufferContent = session.rawBuffer.toString()
             val newlineIndex = bufferContent.indexOf('\n')
             val carriageReturnIndex = bufferContent.indexOf('\r')
@@ -149,6 +157,13 @@ class OutputProcessor(
                     // case where this CRLF finalizes a progress-updated line.
                     Log.d(TAG, "Processing CRLF line: '$line'")
                     processLine(sessionId, line, sessionManager)
+                } else if (line.contains(COMMAND_COMPLETION_MARKER_PREFIX) &&
+                    sessionManager.getSession(sessionId)?.initState == SessionInitState.READY &&
+                    handleCommandCompletionMarker(sessionId, AnsiUtils.stripAnsi(line), sessionManager)
+                ) {
+                    // PTY 可能分两次交付 CRLF。完成标记优先于进度更新，余下的 LF 不进入下一条命令。
+                    state.justHandledCarriageReturn = false
+                    state.skipLineFeedAfterMarker = true
                 } else {
                     // It's just CR, treat as a progress update.
                     Log.d(TAG, "Processing CR line: '$line'")
