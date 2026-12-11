@@ -2,6 +2,7 @@ package com.ai.assistance.operit.terminal
 
 import android.content.Context
 import android.system.Os
+import androidx.annotation.RestrictTo
 import com.ai.assistance.operit.terminal.command.CommandCancellationOutcome
 import com.ai.assistance.operit.terminal.command.CommandCancellationRecovery
 import com.ai.assistance.operit.terminal.process.awaitTerminalExit
@@ -155,6 +156,29 @@ class TerminalManager private constructor(
         fun getInstance(context: Context): TerminalManager {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: TerminalManager(context.applicationContext).also { INSTANCE = it }
+            }
+        }
+
+        /** 宿主退出前关闭已有会话，不启动终端，也不创建 Ubuntu 删除记录。 */
+        @RestrictTo(RestrictTo.Scope.LIBRARY_GROUP_PREFIX)
+        suspend fun prepareForHostShutdown() {
+            environmentMaintenanceMutex.withLock {
+                val manager = synchronized(this) {
+                    environmentMaintenanceInProgress = true
+                    INSTANCE
+                }
+                try {
+                    if (manager != null) {
+                        manager.envInitMutex.withLock {
+                            manager.sessionStartMutex.withLock {
+                                manager.providerMutex.withLock { manager.cleanup() }
+                            }
+                        }
+                    }
+                } catch (error: Exception) {
+                    environmentMaintenanceInProgress = false
+                    throw error
+                }
             }
         }
 
